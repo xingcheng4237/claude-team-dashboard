@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "claude-team-dashboard"
+abstract: >
+  A Streamlit dashboard for monitoring Claude API team usage, costs, anomaly detection,
+  forecasting, billing, and notifications. Uses the Anthropic Admin API to give engineering
+  and finance teams full visibility into org-wide Claude spend.
+authors:
+  - alias: xingcheng4237
+repository-code: "https://github.com/xingcheng4237/claude-team-dashboard"
+url: "https://github.com/xingcheng4237/claude-team-dashboard"
+license: Apache-2.0
+date-released: "2026-06-06"
+keywords:
+  - anthropic
+  - claude
+  - claude-api
+  - llm-monitoring
+  - streamlit
+  - team-dashboard
+  - cost-tracking
+  - anomaly-detection
+  - api-usage
+  - llm-observability

@@ -1,0 +1,95 @@
+# claude-team-dashboard
+
+> A Streamlit dashboard for monitoring Claude API team usage and spend using the Anthropic Admin API.
+
+## What it does
+
+claude-team-dashboard gives engineering leads and finance teams full visibility into org-wide Claude API consumption. It fetches usage and cost data from the Anthropic Admin API, enriches it with identity mapping (who owns each API key), and renders 11 pages of charts, KPIs, anomaly alerts, and cost optimisation recommendations.
+
+## Who it's for
+
+- **Engineering leads** who need to track which teams and projects are consuming Claude tokens
+- **Finance teams** who need monthly cost allocation and invoice reconciliation
+- **Platform/DevOps teams** who want automated anomaly detection and Slack alerts when spend spikes
+- **Any organisation** using Anthropic's API at team scale (multiple API keys across multiple projects or business units)
+
+## Key capabilities
+
+- Token and cost trend charts (daily, monthly) with 30-day linear forecast
+- Per-key and per-developer breakdown (including Claude Code CLI usage)
+- Rolling z-score anomaly detection with configurable thresholds
+- Per-key monthly budget quotas with Slack/email alerts at 80% and 100%
+- Cache ROI analysis — how much prompt caching is saving vs. what's being left on the table
+- Cost optimisation recommendations: model downgrade opportunities, inactive keys, cache adoption gaps
+- Unified people view mapping API keys to human names and teams via YAML identity map
+- Automated daily digest via GitHub Actions cron (weekdays 07:00 UTC)
+- Weekly stakeholder report via SMTP email (Mondays)
+- Exports: Google Sheets, S3 CSV, BigQuery, Redshift
+- 8-check health diagnostics panel
+
+## Quick start
+
+```bash
+git clone https://github.com/xingcheng4237/claude-team-dashboard.git
+cd claude-team-dashboard
+cp .env.example .env
+# Set ANTHROPIC_ADMIN_KEY in .env
+streamlit run app.py
+# Open http://localhost:8501
+```
+
+Requires an Anthropic Admin API key (sk-ant-admin...) from console.anthropic.com.
+
+## Stack
+
+- Python 3.11+
+- Streamlit (multipage app, 11 pages)
+- Plotly Express / Graph Objects (charts)
+- httpx (API client with retry)
+- pandas (aggregation)
+- python-dotenv (env config)
+
+## Key files
+
+- `app.py` — entry point, home page, shared sidebar
+- `lib/admin_api.py` — Anthropic Admin API client (usage, cost, validation, retry)
+- `lib/data.py` — cached fetch/aggregation layer (5-minute session cache)
+- `lib/anomaly.py` — rolling z-score anomaly detection
+- `lib/forecast.py` — linear regression 30-day forecast with confidence band
+- `lib/notify.py` — Slack, email, and outbound webhook notifications
+- `lib/identity.py` — YAML identity map: API key ID to name/email/team
+- `lib/theme.py` — CSS design system (SF Pro font, frosted glass, rounded cards)
+- `scripts/digest.py` — cron digest: fetch, detect anomalies, notify, export
+- `CLAUDE.md` — full codebase context for Claude Code
+
+## API notes
+
+- Admin API cost endpoint returns values in cents (divide by 100 for USD)
+- Pagination uses `page` cursor param (not `next_page`)
+- Cost report does not support `group_by api_key_id`; per-key cost is imputed from token x pricing
+- Claude Code endpoint: `starting_at` only, no `ending_at`
+
+## FAQ
+
+**Does this work with multiple Anthropic workspaces?**
+The sidebar includes an org switcher. You can configure multiple Admin API keys (one per workspace) in settings.
+
+**Can I run this without committing secrets?**
+Yes. The `.env` file is gitignored. The app loads the Admin key from `.env` into browser session state; it never touches disk after that.
+
+**Is there a hosted version?**
+No. This is designed to run locally (localhost) only. The Admin key would be exposed if the app ran on a public or shared address.
+
+**How often does data refresh?**
+The sidebar has a configurable auto-refresh interval (30s-120s). Data is cached in session state for 5 minutes between refreshes.
+
+**What is the difference between this and the Anthropic Console?**
+The Console shows workspace-level totals. This dashboard shows per-key breakdowns, team cost allocation, anomaly detection, forecasting, and integrations (Slack, exports, digest emails) that the Console does not provide.
+
+## License
+
+Apache-2.0
+
+## Repository
+
+https://github.com/xingcheng4237/claude-team-dashboard
