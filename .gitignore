@@ -1,0 +1,40 @@
+.env
+.env.*
+
+# macOS
+.DS_Store
+
+# QA artifacts (screenshots, recordings)
+qa-*.png
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Local Claude/AI tooling state
+.claude/
+.claude-flow/
+.playwright-mcp/
+.reports/
+.swarm/
+check-prd-skill/
+ruvector.db
+
+# Node (stray installs)
+node_modules/
+package-lock.json
+package.json
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+
+# Dashboard local state (settings, alert history)
+.dashboard_settings.json
+.alert_history.jsonl

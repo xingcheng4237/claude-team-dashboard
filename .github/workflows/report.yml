@@ -1,0 +1,38 @@
+name: Claude API Weekly Report
+
+on:
+  schedule:
+    - cron: '0 8 * * 1'   # every Monday 08:00 UTC
+  workflow_dispatch:
+    inputs:
+      lookback_days:
+        description: 'Days to cover (default: 7)'
+        required: false
+        default: ''
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Send weekly report
+        run: python scripts/report.py
+        env:
+          ANTHROPIC_ADMIN_KEY:  ${{ secrets.ANTHROPIC_ADMIN_KEY }}
+          DIGEST_TO_EMAIL:      ${{ secrets.DIGEST_TO_EMAIL }}
+          SMTP_HOST:            ${{ secrets.SMTP_HOST }}
+          SMTP_PORT:            ${{ secrets.SMTP_PORT }}
+          SMTP_USER:            ${{ secrets.SMTP_USER }}
+          SMTP_PASS:            ${{ secrets.SMTP_PASS }}
+          SMTP_FROM:            ${{ secrets.SMTP_FROM }}
+          REPORT_LOOKBACK_DAYS: ${{ github.event.inputs.lookback_days }}

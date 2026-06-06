@@ -1,0 +1,14 @@
+streamlit>=1.32.0
+pandas>=2.0.0
+plotly>=5.18.0
+python-dotenv>=1.0.0
+httpx>=0.27.0
+streamlit-autorefresh>=0.0.1
+numpy>=1.24.0
+# Optional export integrations (install to enable):
+gspread>=6.0.0
+google-auth>=2.0.0
+boto3>=1.34.0
+# Optional warehouse integrations (install to enable):
+google-cloud-bigquery>=3.0.0
+redshift_connector>=2.1.0
