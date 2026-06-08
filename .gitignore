@@ -38,3 +38,4 @@ package.json
 # Dashboard local state (settings, alert history)
 .dashboard_settings.json
 .alert_history.jsonl
+.gstack/

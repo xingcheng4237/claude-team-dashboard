@@ -218,6 +218,61 @@ def format_slack_blocks(daily_df, by_model_df, by_key_df, anomalies_df, start, e
     return {"text": fallback, "blocks": blocks}
 
 
+def is_quiet_hours(quiet_start: int, quiet_end: int) -> bool:
+    """Return True if the current UTC hour falls inside the quiet window.
+
+    Handles overnight ranges: start=22, end=7 means suppress 22:00–06:59 UTC.
+    """
+    from datetime import datetime, timezone
+    hour = datetime.now(tz=timezone.utc).hour
+    if quiet_start <= quiet_end:
+        return quiet_start <= hour < quiet_end
+    return hour >= quiet_start or hour < quiet_end
+
+
+def resolve_route(team: str | None, routes: dict, default_url: str = "") -> str:
+    """Return the Slack webhook URL for a given team, falling back to default."""
+    if team and routes:
+        return routes.get(team, default_url)
+    return default_url
+
+
+def send_routed_alert(
+    text: str,
+    *,
+    alert_type: str,
+    dedupe_key: str = "",
+    team: str | None = None,
+    routes: dict | None = None,
+    default_url: str = "",
+    quiet_start: int = 0,
+    quiet_end: int = 0,
+    dedupe_hours: float = 0,
+) -> str | None:
+    """Send a Slack alert with routing, quiet-hours suppression, and deduplication.
+
+    Returns the webhook URL used on success, or None if suppressed/skipped.
+    Raises RuntimeError on send failure (caller decides whether to re-raise).
+    """
+    from lib.alert_log import is_duplicate, log_alert
+
+    if quiet_start != quiet_end and is_quiet_hours(quiet_start, quiet_end):
+        logger.info("Alert suppressed (quiet hours %d–%d UTC): %s", quiet_start, quiet_end, alert_type)
+        return None
+
+    if dedupe_hours > 0 and dedupe_key and is_duplicate(alert_type, dedupe_key, dedupe_hours):
+        logger.info("Alert suppressed (dedup %dh key=%s): %s", dedupe_hours, dedupe_key, alert_type)
+        return None
+
+    url = resolve_route(team, routes or {}, default_url)
+    if not url:
+        return None
+
+    send_slack(url, text)
+    log_alert(alert_type, {"team": team or "", "text": text[:200]}, dedupe_key=dedupe_key)
+    return url
+
+
 def format_weekly_report(daily_df, by_model_df, period_spend: float, prior_spend: float, start, end) -> str:
     """Plain-text weekly stakeholder report."""
     from lib.data import fmt_tokens

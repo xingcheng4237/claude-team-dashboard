@@ -1,7 +1,7 @@
 import streamlit as st
 
-# ── Design tokens ─────────────────────────────────────────────────────────────
-ACCENT      = "#E8327A"   # hot pink / magenta
+# ── Amplify Health × Apple design tokens ──────────────────────────────────────
+ACCENT      = "#E8327A"   # Amplify brand — hot pink / magenta
 ACCENT2     = "#FF6B47"   # coral (gradient start)
 ACCENT3     = "#7B2E8B"   # deep purple (gradient end)
 

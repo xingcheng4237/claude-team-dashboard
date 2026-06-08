@@ -99,7 +99,7 @@ st.divider()
 
 # --- Auto-refresh ---
 st.subheader("Auto-Refresh")
-_refresh_options = {0: "Disabled", 60: "1 min", 300: "5 min", 600: "10 min", 1800: "30 min"}
+_refresh_options = {0: "Disabled", 30: "30 sec", 60: "1 min", 120: "2 min", 300: "5 min", 600: "10 min"}
 _current_refresh = int(s.get("auto_refresh_secs", 0))
 auto_refresh_secs = st.selectbox(
     "Refresh interval",
@@ -120,7 +120,17 @@ orgs_raw = st.text_area(
     "Orgs (one per line: `Name: sk-ant-admin...`)",
     value=_orgs_text,
     height=100,
-    placeholder="Org A: sk-ant-admin01...\nOrg B: sk-ant-admin02...",
+    placeholder="Amplify SG: sk-ant-admin01...\nAmplify MY: sk-ant-admin02...",
+)
+
+_current_org_budgets = s.get("org_budgets", {})
+_org_budgets_text = "\n".join(f"{k}: {v}" for k, v in _current_org_budgets.items())
+org_budgets_raw = st.text_area(
+    "Per-workspace monthly budgets (one per line: `Name: amount`)",
+    value=_org_budgets_text,
+    height=80,
+    placeholder="Amplify SG: 500\nAmplify MY: 300",
+    help="Optional. Workspace names must match exactly the names above.",
 )
 
 st.divider()
@@ -176,12 +186,72 @@ budgets_raw = st.text_area(
     height=100,
     placeholder="sk-ant-api03-abcd: 100\nsk-ant-api03-efgh: 50",
 )
-quota_warn_pct = st.number_input(
-    "Warning threshold (%)",
-    min_value=50.0, max_value=99.0, step=5.0,
-    value=float(s.get("quota_warn_pct", 70.0)),
-    help="Alert when a key's MTD spend reaches this % of its budget.",
+_quota_cols = st.columns(2)
+with _quota_cols[0]:
+    quota_warn_pct = st.number_input(
+        "Warning threshold (%)",
+        min_value=50.0, max_value=99.0, step=5.0,
+        value=float(s.get("quota_warn_pct", 70.0)),
+        help="🟡 Alert when a key's MTD spend reaches this % of its budget.",
+    )
+with _quota_cols[1]:
+    quota_critical_pct = st.number_input(
+        "Critical threshold (%)",
+        min_value=50.0, max_value=100.0, step=5.0,
+        value=float(s.get("quota_critical_pct", 90.0)),
+        help="🟠 Escalate to critical alert at this % (must be ≥ warning threshold).",
+    )
+
+st.divider()
+
+# --- Alert routing & noise reduction ---
+st.subheader("Alert Routing & Noise Reduction")
+st.caption(
+    "Route anomaly/budget alerts to team-specific Slack channels. "
+    "Requires `team:` fields in `identity_map.yaml`. "
+    "Team names must match the identity map exactly."
 )
+
+_current_routes = s.get("alert_routes", {})
+_routes_text = "\n".join(f"{k}: {v}" for k, v in _current_routes.items())
+alert_routes_raw = st.text_area(
+    "Per-team Slack webhooks (one per line: `Team: webhook_url`)",
+    value=_routes_text,
+    height=100,
+    placeholder="Engineering: https://hooks.slack.com/services/...\nFinance: https://hooks.slack.com/services/...",
+    help="Alerts for that team's anomalies/budget are routed here. Falls back to the global webhook above.",
+)
+
+col_quiet, col_dedupe = st.columns(2)
+_quiet = s.get("alert_quiet_hours", {"start": 22, "end": 7})
+with col_quiet:
+    st.markdown("**Quiet hours (UTC)**")
+    _quiet_cols = st.columns(2)
+    with _quiet_cols[0]:
+        quiet_start = st.number_input(
+            "Start (hour)",
+            min_value=0, max_value=23, step=1,
+            value=int(_quiet.get("start", 22)),
+            help="No alerts sent on or after this UTC hour.",
+        )
+    with _quiet_cols[1]:
+        quiet_end = st.number_input(
+            "End (hour)",
+            min_value=0, max_value=23, step=1,
+            value=int(_quiet.get("end", 7)),
+            help="Alerts resume at this UTC hour. Overnight ranges supported (e.g. 22→7).",
+        )
+    st.caption(f"Current UTC hour: **{__import__('datetime').datetime.utcnow().hour:02d}:xx**")
+
+with col_dedupe:
+    st.markdown("**Deduplication window**")
+    alert_dedupe_hours = st.number_input(
+        "Suppress re-alert within (hours)",
+        min_value=0, max_value=168, step=1,
+        value=int(s.get("alert_dedupe_hours", 4)),
+        help="Same alert type + same key won't fire again within this window. Set 0 to disable.",
+    )
+    st.caption("Prevents alert storms when the same anomaly persists across digest runs.")
 
 st.divider()
 
@@ -261,6 +331,52 @@ s3_region_val = st.text_input(
 
 st.divider()
 
+# --- Custom alert rules (S21) ---
+st.subheader("Custom Alert Rules")
+st.caption(
+    "Define threshold-based rules evaluated on every digest run. "
+    "Each rule fires a Slack alert when its condition is met. "
+    "Enter one rule per line: `metric op threshold: description`  "
+    "(e.g. `daily_spend gt 50: Daily spend > $50`). "
+    "Metrics: `daily_spend` (yesterday's USD), `key_spend` (highest single-key MTD USD), `total_tokens` (period tokens). "
+    "Ops: `gt`, `gte`, `lt`, `lte`."
+)
+_current_rules = s.get("custom_alert_rules", [])
+_rules_text = "\n".join(
+    f"{r.get('metric','')} {r.get('op','')} {r.get('threshold','')}: {r.get('description','')}"
+    for r in _current_rules
+)
+custom_rules_raw = st.text_area(
+    "Alert rules (one per line)",
+    value=_rules_text,
+    height=100,
+    placeholder="daily_spend gt 100: Daily spend exceeds $100\nkey_spend gt 50: Single key over $50 MTD",
+)
+
+st.divider()
+
+def _parse_custom_rules(raw: str) -> list:
+    """Parse `metric op threshold: description` lines into rule dicts."""
+    rules = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or ":" not in line:
+            continue
+        body, _, description = line.partition(":")
+        parts = body.strip().split()
+        if len(parts) != 3:
+            continue
+        metric, op, threshold_str = parts
+        try:
+            threshold = float(threshold_str)
+        except ValueError:
+            continue
+        if op not in ("gt", "gte", "lt", "lte"):
+            continue
+        rules.append({"metric": metric, "op": op, "threshold": threshold, "description": description.strip()})
+    return rules
+
+
 # --- Save button ---
 if st.button("💾 Save settings", type="primary"):
     allowed_list = [m.strip() for m in allowed_models_raw.split(",") if m.strip()]
@@ -290,11 +406,17 @@ if st.button("💾 Save settings", type="primary"):
         "allowed_models": allowed_list,
         "key_annotations": annot_dict,
         "orgs": orgs_list,
+        "org_budgets": {k.strip(): float(v.strip()) for line in org_budgets_raw.splitlines() if ":" in line for k, _, v in [line.partition(":")] if k.strip() and v.strip()},
+        "alert_routes": {k.strip(): v.strip() for line in alert_routes_raw.splitlines() if ":" in line for k, _, v in [line.partition(":")] if k.strip() and v.strip()},
+        "alert_quiet_hours": {"start": int(quiet_start), "end": int(quiet_end)},
+        "alert_dedupe_hours": int(alert_dedupe_hours),
         "auto_refresh_secs": int(auto_refresh_secs),
         "alert_retention_days": int(alert_retention),
         "webhook_url": webhook_url.strip(),
         "key_budgets": {k.strip(): float(v.strip()) for line in budgets_raw.splitlines() if ":" in line for k, _, v in [line.partition(":")] if k.strip() and v.strip()},
         "quota_warn_pct": float(quota_warn_pct),
+        "quota_critical_pct": float(quota_critical_pct),
+        "custom_alert_rules": _parse_custom_rules(custom_rules_raw),
         "bq_project_id": bq_project.strip(),
         "bq_dataset_id": bq_dataset.strip() or "claude_usage",
         "bq_table_id": bq_table.strip() or "daily_facts",

@@ -5,7 +5,7 @@ import streamlit as st
 import plotly.graph_objects as go
 import plotly.express as px
 from plotly.subplots import make_subplots
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from lib.sidebar import render_sidebar
 from lib.data import (
@@ -16,6 +16,7 @@ from lib.data import (
 from lib.forecast import forecast_daily_cost
 from lib.utils import model_color
 from lib.theme import chart_layout, INPUT_COLOR, OUTPUT_COLOR, COST_COLOR, CHART_COLORS
+from lib.snapshot import generate_html_snapshot
 
 st.set_page_config(page_title="Team Overview", page_icon="📊", layout="wide")
 render_sidebar()
@@ -93,6 +94,49 @@ if _efficiency_pct is not None:
               help="Net cache savings / estimated total cost. Higher = better prompt caching adoption.")
 else:
     c7.metric("Cache Efficiency", "—", help="No cache data in period.")
+
+st.divider()
+
+# --- Live: today's spend + recent activity (last 2h) ---
+_now_utc = datetime.now(tz=timezone.utc)
+_today_start = _now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+_two_hours_ago = _now_utc - timedelta(hours=2)
+
+_today_spend: float | None = None
+if not cost_df.empty and "timestamp" in cost_df.columns:
+    _today_cost = cost_df[cost_df["timestamp"] >= _today_start]
+    _today_spend = float(_today_cost["cost_usd"].sum()) if not _today_cost.empty else 0.0
+
+_recent_keys = None
+if not usage_df.empty and "timestamp" in usage_df.columns and "api_key_id" in usage_df.columns:
+    _recent = usage_df[usage_df["timestamp"] >= _two_hours_ago]
+    if not _recent.empty:
+        _recent_keys = (
+            _recent.groupby("api_key_id")["total_tokens"]
+            .sum()
+            .sort_values(ascending=False)
+            .head(5)
+            .reset_index()
+        )
+        _recent_keys.columns = ["api_key_id", "tokens_2h"]
+
+_live_col, _act_col = st.columns([1, 2])
+with _live_col:
+    if _today_spend is not None:
+        st.metric("Today's Spend", f"${_today_spend:,.2f}",
+                  help="Cost since 00:00 UTC today. Cost data may lag up to 24 h.")
+    else:
+        st.metric("Today's Spend", "—")
+
+with _act_col:
+    if _recent_keys is not None and not _recent_keys.empty:
+        st.markdown("**Most active keys — last 2 h**")
+        for _, _row in _recent_keys.iterrows():
+            _kid = str(_row["api_key_id"])
+            _toks = int(_row["tokens_2h"])
+            st.caption(f"`{_kid[:12]}…`  ·  {fmt_tokens(_toks)}")
+    else:
+        st.caption("No usage recorded in the last 2 hours.")
 
 st.divider()
 
@@ -330,3 +374,19 @@ if not daily.empty or not by_key.empty:
                 file_name=f"team-by-key-{start.date()}-to-{end.date()}.csv",
                 mime="text/csv",
             )
+    # Stakeholder snapshot (S24)
+    from lib.anomaly import detect_anomalies, anomalies_to_df
+    from lib.settings import load_settings as _ls
+    _snap_settings = _ls()
+    _snap_budget = float(_snap_settings.get("monthly_budget_usd", st.session_state.get("monthly_budget_usd", 0) or 0))
+    _snap_anomalies = anomalies_to_df(detect_anomalies(daily)) if not daily.empty else __import__("pandas").DataFrame()
+    _snap_html = generate_html_snapshot(
+        daily, build_by_model(usage_df), by_key, _snap_anomalies,
+        start.date(), end.date(), budget_usd=_snap_budget,
+    )
+    st.download_button(
+        "⬇ Stakeholder snapshot (HTML)",
+        data=_snap_html.encode(),
+        file_name=f"claude-snapshot-{start.date()}-to-{end.date()}.html",
+        mime="text/html",
+    )

@@ -2250,6 +2250,479 @@ class TestWeeklyReport(unittest.TestCase):
         self.assertIn("no prior week data", text)
 
 
+# ── Alert rules (lib.alert_rules) ────────────────────────────────────────────
+
+class TestAlertRules(unittest.TestCase):
+    def _daily(self, cost=10.0, tokens=50_000):
+        import pandas as pd
+        from datetime import date
+        return pd.DataFrame([{"date": date(2026, 6, 1), "cost_usd": cost, "total_tokens": tokens}])
+
+    def _by_key(self, est=15.0):
+        import pandas as pd
+        return pd.DataFrame([{"api_key_id": "k1", "cost_usd_est": est}])
+
+    def test_no_rules_returns_empty(self):
+        from lib.alert_rules import evaluate_rules
+        self.assertEqual(evaluate_rules(self._daily(), self._by_key(), []), [])
+
+    def test_daily_spend_gt_triggered(self):
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "daily_spend", "op": "gt", "threshold": 5.0, "description": "spend over $5"}]
+        alerts = evaluate_rules(self._daily(cost=10.0), self._by_key(), rules)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["description"], "spend over $5")
+        self.assertAlmostEqual(alerts[0]["value"], 10.0)
+
+    def test_daily_spend_gt_not_triggered(self):
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "daily_spend", "op": "gt", "threshold": 20.0}]
+        self.assertEqual(evaluate_rules(self._daily(cost=10.0), self._by_key(), rules), [])
+
+    def test_gte_triggers_at_exact_threshold(self):
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "daily_spend", "op": "gte", "threshold": 10.0}]
+        alerts = evaluate_rules(self._daily(cost=10.0), self._by_key(), rules)
+        self.assertEqual(len(alerts), 1)
+
+    def test_lt_triggered(self):
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "daily_spend", "op": "lt", "threshold": 20.0}]
+        alerts = evaluate_rules(self._daily(cost=10.0), self._by_key(), rules)
+        self.assertEqual(len(alerts), 1)
+
+    def test_lte_triggered(self):
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "daily_spend", "op": "lte", "threshold": 10.0}]
+        alerts = evaluate_rules(self._daily(cost=10.0), self._by_key(), rules)
+        self.assertEqual(len(alerts), 1)
+
+    def test_key_spend_metric(self):
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "key_spend", "op": "gt", "threshold": 10.0}]
+        alerts = evaluate_rules(self._daily(), self._by_key(est=15.0), rules)
+        self.assertEqual(len(alerts), 1)
+        self.assertAlmostEqual(alerts[0]["value"], 15.0)
+
+    def test_total_tokens_metric(self):
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "total_tokens", "op": "gt", "threshold": 10_000}]
+        alerts = evaluate_rules(self._daily(tokens=50_000), self._by_key(), rules)
+        self.assertEqual(len(alerts), 1)
+        self.assertAlmostEqual(alerts[0]["value"], 50_000)
+
+    def test_empty_daily_skips_rule(self):
+        import pandas as pd
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "daily_spend", "op": "gt", "threshold": 0}]
+        self.assertEqual(evaluate_rules(pd.DataFrame(), self._by_key(), rules), [])
+
+    def test_unknown_metric_skipped(self):
+        from lib.alert_rules import evaluate_rules
+        rules = [{"metric": "nonexistent_metric", "op": "gt", "threshold": 0}]
+        self.assertEqual(evaluate_rules(self._daily(), self._by_key(), rules), [])
+
+    def test_format_rule_alerts_empty(self):
+        from lib.alert_rules import format_rule_alerts
+        self.assertEqual(format_rule_alerts([]), "")
+
+    def test_format_rule_alerts_contains_description(self):
+        from lib.alert_rules import format_rule_alerts
+        alerts = [{"description": "spend over $5", "metric": "daily_spend", "op": "gt", "threshold": 5.0, "value": 10.0}]
+        text = format_rule_alerts(alerts)
+        self.assertIn("spend over $5", text)
+        self.assertIn("daily_spend", text)
+        self.assertIn("10.00", text)
+
+    def test_format_rule_alerts_header_present(self):
+        from lib.alert_rules import format_rule_alerts
+        alerts = [{"description": "x", "metric": "total_tokens", "op": "gt", "threshold": 0, "value": 1.0}]
+        text = format_rule_alerts(alerts)
+        self.assertIn("Custom alert rules triggered", text)
+
+
+# ── Project attribution (lib.projects) ───────────────────────────────────────
+
+class TestExtractProjectLabel(unittest.TestCase):
+    def test_em_dash_separator(self):
+        from lib.projects import extract_project_label
+        self.assertEqual(extract_project_label("Alice — prod-claims-ocr"), "prod-claims-ocr")
+
+    def test_slash_separator(self):
+        from lib.projects import extract_project_label
+        self.assertEqual(extract_project_label("Bob / staging-llm-eval"), "staging-llm-eval")
+
+    def test_en_dash_separator(self):
+        from lib.projects import extract_project_label
+        self.assertEqual(extract_project_label("Carol – data-pipeline"), "data-pipeline")
+
+    def test_no_separator_returns_full(self):
+        from lib.projects import extract_project_label
+        self.assertEqual(extract_project_label("DataTeam"), "DataTeam")
+
+    def test_empty_string(self):
+        from lib.projects import extract_project_label
+        self.assertEqual(extract_project_label(""), "")
+
+    def test_strips_whitespace(self):
+        from lib.projects import extract_project_label
+        self.assertEqual(extract_project_label("  Alice — prod-ocr  "), "prod-ocr")
+
+
+class TestBuildByProject(unittest.TestCase):
+    def _df(self):
+        import pandas as pd
+        return pd.DataFrame([
+            {"api_key_id": "sk-ant-api03-aaaa", "input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
+            {"api_key_id": "sk-ant-api03-bbbb", "input_tokens": 200, "output_tokens": 100, "total_tokens": 300},
+            {"api_key_id": "sk-ant-api03-cccc", "input_tokens": 50, "output_tokens": 25, "total_tokens": 75},
+        ])
+
+    def test_annotated_keys_grouped(self):
+        from lib.projects import build_by_project
+        annotations = {
+            "sk-ant-api03-aaaa": "Alice — proj-alpha",
+            "sk-ant-api03-bbbb": "Bob — proj-alpha",
+        }
+        result = build_by_project(self._df(), annotations)
+        proj_alpha = result[result["project"] == "proj-alpha"]
+        self.assertEqual(len(proj_alpha), 1)
+        self.assertEqual(int(proj_alpha.iloc[0]["total_tokens"]), 450)
+
+    def test_unannotated_key_becomes_untagged(self):
+        from lib.projects import build_by_project
+        annotations = {"sk-ant-api03-aaaa": "Alice — proj-alpha"}
+        result = build_by_project(self._df(), annotations)
+        self.assertIn("(untagged)", result["project"].values)
+
+    def test_empty_annotations_all_untagged(self):
+        from lib.projects import build_by_project
+        result = build_by_project(self._df(), {})
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result.iloc[0]["project"], "(untagged)")
+
+    def test_empty_df_returns_empty(self):
+        import pandas as pd
+        from lib.projects import build_by_project
+        result = build_by_project(pd.DataFrame(), {"k": "v"})
+        self.assertTrue(result.empty)
+
+    def test_key_count_column_present(self):
+        from lib.projects import build_by_project
+        annotations = {"sk-ant-api03-aaaa": "Alice — alpha"}
+        result = build_by_project(self._df(), annotations)
+        self.assertIn("key_count", result.columns)
+
+    def test_sorted_descending_by_tokens(self):
+        from lib.projects import build_by_project
+        annotations = {
+            "sk-ant-api03-aaaa": "small-proj",
+            "sk-ant-api03-bbbb": "big-proj",
+        }
+        result = build_by_project(self._df(), annotations)
+        tokens = result["total_tokens"].tolist()
+        self.assertEqual(tokens, sorted(tokens, reverse=True))
+
+
+# ── HTML snapshot (lib.snapshot) ─────────────────────────────────────────────
+
+class TestGenerateHtmlSnapshot(unittest.TestCase):
+    def _dfs(self):
+        import pandas as pd
+        from datetime import date
+        daily = pd.DataFrame([
+            {"date": date(2026, 6, 1), "cost_usd": 5.0, "total_tokens": 100_000},
+            {"date": date(2026, 6, 2), "cost_usd": 10.0, "total_tokens": 200_000},
+        ])
+        by_model = pd.DataFrame([
+            {"model": "claude-sonnet-4-6", "total_tokens": 200_000, "input_tokens": 150_000, "output_tokens": 50_000},
+        ])
+        by_key = pd.DataFrame([
+            {"api_key_id": "sk-ant-api03-abc", "total_tokens": 300_000, "cost_usd_est": 15.0},
+        ])
+        return daily, by_model, by_key, pd.DataFrame()
+
+    def test_returns_string(self):
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily, by_model, by_key, anomaly_df = self._dfs()
+        result = generate_html_snapshot(daily, by_model, by_key, anomaly_df, date(2026, 6, 1), date(2026, 6, 2))
+        self.assertIsInstance(result, str)
+
+    def test_doctype_present(self):
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily, by_model, by_key, anomaly_df = self._dfs()
+        html = generate_html_snapshot(daily, by_model, by_key, anomaly_df, date(2026, 6, 1), date(2026, 6, 2))
+        self.assertIn("<!DOCTYPE html>", html)
+
+    def test_period_spend_in_output(self):
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily, by_model, by_key, anomaly_df = self._dfs()
+        html = generate_html_snapshot(daily, by_model, by_key, anomaly_df, date(2026, 6, 1), date(2026, 6, 2))
+        self.assertIn("$15.00", html)
+
+    def test_model_name_in_output(self):
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily, by_model, by_key, anomaly_df = self._dfs()
+        html = generate_html_snapshot(daily, by_model, by_key, anomaly_df, date(2026, 6, 1), date(2026, 6, 2))
+        self.assertIn("claude-sonnet-4-6", html)
+
+    def test_budget_bar_present_when_nonzero(self):
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily, by_model, by_key, anomaly_df = self._dfs()
+        html = generate_html_snapshot(daily, by_model, by_key, anomaly_df, date(2026, 6, 1), date(2026, 6, 2), budget_usd=50.0)
+        # Dynamic section emits <div class="budget-bar-wrap"> (HTML tag, not CSS selector)
+        self.assertIn('<div class="budget-bar-wrap">', html)
+        self.assertIn("$50.00", html)
+
+    def test_no_budget_bar_when_zero(self):
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily, by_model, by_key, anomaly_df = self._dfs()
+        html = generate_html_snapshot(daily, by_model, by_key, anomaly_df, date(2026, 6, 1), date(2026, 6, 2), budget_usd=0.0)
+        # CSS contains .budget-bar-wrap{...} but the dynamic <div> is only injected when budget_usd > 0
+        self.assertNotIn('<div class="budget-bar-wrap">', html)
+
+    def test_anomaly_section_present_when_anomalies(self):
+        import pandas as pd
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily, by_model, by_key, _ = self._dfs()
+        anomaly_df = pd.DataFrame([{"date": date(2026, 6, 2), "cost_usd": 10.0, "zscore": 3.5}])
+        html = generate_html_snapshot(daily, by_model, by_key, anomaly_df, date(2026, 6, 1), date(2026, 6, 2))
+        self.assertIn("Anomalies detected", html)
+
+    def test_no_anomaly_section_when_empty(self):
+        import pandas as pd
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily, by_model, by_key, _ = self._dfs()
+        html = generate_html_snapshot(daily, by_model, by_key, pd.DataFrame(), date(2026, 6, 1), date(2026, 6, 2))
+        self.assertNotIn("Anomalies detected", html)
+
+    def test_empty_dataframes_do_not_raise(self):
+        import pandas as pd
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        html = generate_html_snapshot(
+            pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame(),
+            date(2026, 6, 1), date(2026, 6, 2),
+        )
+        self.assertIn("<!DOCTYPE html>", html)
+        self.assertIn("$0.00", html)
+
+    def test_budget_bar_color_red_above_90pct(self):
+        import pandas as pd
+        from lib.snapshot import generate_html_snapshot
+        from datetime import date
+        daily = pd.DataFrame([{"date": date(2026, 6, 1), "cost_usd": 95.0, "total_tokens": 1_000}])
+        html = generate_html_snapshot(daily, pd.DataFrame(), pd.DataFrame(), pd.DataFrame(),
+                                      date(2026, 6, 1), date(2026, 6, 2), budget_usd=100.0)
+        self.assertIn("#ef4444", html)
+
+
+# ── Budget critical tier (lib.budgets S20) ────────────────────────────────────
+
+class TestBudgetsCriticalTier(unittest.TestCase):
+    def test_critical_level_between_warn_and_over(self):
+        import pandas as pd
+        from lib.budgets import check_key_budgets
+        df = pd.DataFrame([{"api_key_id": "sk-ant-api03-dddd", "total_tokens": 500, "cost_usd_est": 92.0}])
+        alerts = check_key_budgets(df, {"sk-ant-api03-dddd": 100.0}, warn_pct=70.0, critical_pct=90.0)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["level"], "critical")
+
+    def test_warn_not_escalated_below_critical_pct(self):
+        import pandas as pd
+        from lib.budgets import check_key_budgets
+        df = pd.DataFrame([{"api_key_id": "k1", "total_tokens": 100, "cost_usd_est": 75.0}])
+        alerts = check_key_budgets(df, {"k1": 100.0}, warn_pct=70.0, critical_pct=90.0)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["level"], "warn")
+
+    def test_format_quota_alerts_critical_icon(self):
+        from lib.budgets import format_quota_alerts
+        alerts = [{"key_id": "key-xyz", "limit_usd": 100.0, "spent_usd": 92.0, "pct": 92.0, "level": "critical"}]
+        text = format_quota_alerts(alerts)
+        self.assertIn("key-xyz", text)
+        self.assertIn("\U0001f7e0", text)  # orange circle
+
+
+# ── Alert deduplication (lib.alert_log.is_duplicate S19) ─────────────────────
+
+class TestIsDuplicate(unittest.TestCase):
+    def _tmp_log(self, tmp_dir):
+        from pathlib import Path
+        return Path(tmp_dir) / "alert_history.jsonl"
+
+    def test_recent_entry_returns_true(self):
+        import lib.alert_log as al
+        import tempfile, json
+        from datetime import datetime, timezone
+        orig = al._LOG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                al._LOG_PATH = self._tmp_log(td)
+                ts = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                al._LOG_PATH.write_text(
+                    json.dumps({"ts": ts, "type": "budget_warn", "dedupe_key": "key1", "details": {}}) + "\n"
+                )
+                result = al.is_duplicate("budget_warn", "key1", hours=24)
+            self.assertTrue(result)
+        finally:
+            al._LOG_PATH = orig
+
+    def test_old_entry_returns_false(self):
+        import lib.alert_log as al
+        import tempfile, json
+        from datetime import datetime, timezone, timedelta
+        orig = al._LOG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                al._LOG_PATH = self._tmp_log(td)
+                old_ts = (datetime.now(tz=timezone.utc) - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                al._LOG_PATH.write_text(
+                    json.dumps({"ts": old_ts, "type": "budget_warn", "dedupe_key": "key1", "details": {}}) + "\n"
+                )
+                result = al.is_duplicate("budget_warn", "key1", hours=1)
+            self.assertFalse(result)
+        finally:
+            al._LOG_PATH = orig
+
+    def test_different_type_returns_false(self):
+        import lib.alert_log as al
+        import tempfile, json
+        from datetime import datetime, timezone
+        orig = al._LOG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                al._LOG_PATH = self._tmp_log(td)
+                ts = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                al._LOG_PATH.write_text(
+                    json.dumps({"ts": ts, "type": "anomaly", "dedupe_key": "key1", "details": {}}) + "\n"
+                )
+                result = al.is_duplicate("budget_warn", "key1", hours=24)
+            self.assertFalse(result)
+        finally:
+            al._LOG_PATH = orig
+
+    def test_empty_dedupe_key_returns_false(self):
+        import lib.alert_log as al
+        import tempfile
+        orig = al._LOG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                al._LOG_PATH = self._tmp_log(td)
+                result = al.is_duplicate("budget_warn", "", hours=24)
+            self.assertFalse(result)
+        finally:
+            al._LOG_PATH = orig
+
+    def test_zero_hours_returns_false(self):
+        import lib.alert_log as al
+        import tempfile
+        orig = al._LOG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                al._LOG_PATH = self._tmp_log(td)
+                result = al.is_duplicate("budget_warn", "key1", hours=0)
+            self.assertFalse(result)
+        finally:
+            al._LOG_PATH = orig
+
+
+# ── Routing + quiet hours (lib.notify S19) ───────────────────────────────────
+
+class TestIsQuietHours(unittest.TestCase):
+    # is_quiet_hours uses a local `from datetime import datetime` so we test with
+    # deterministic inputs that produce a known result regardless of current time.
+
+    def test_full_window_always_quiet(self):
+        from lib.notify import is_quiet_hours
+        # 0 <= any_hour < 24 → always True
+        self.assertTrue(is_quiet_hours(0, 24))
+
+    def test_empty_window_never_quiet(self):
+        from lib.notify import is_quiet_hours
+        # 0 <= any_hour < 0 → always False
+        self.assertFalse(is_quiet_hours(0, 0))
+
+    def test_overnight_branch_degenerate_false(self):
+        from lib.notify import is_quiet_hours
+        # start=25 triggers overnight branch; hour >= 25 or hour < 0 → always False
+        self.assertFalse(is_quiet_hours(25, 0))
+
+    def test_same_start_end_never_quiet(self):
+        from lib.notify import is_quiet_hours
+        # any start == end means no overlap
+        self.assertFalse(is_quiet_hours(8, 8))
+
+
+class TestResolveRoute(unittest.TestCase):
+    def test_matching_team(self):
+        from lib.notify import resolve_route
+        routes = {"eng": "https://hook.slack.com/eng", "ops": "https://hook.slack.com/ops"}
+        self.assertEqual(resolve_route("eng", routes, "https://default"), "https://hook.slack.com/eng")
+
+    def test_unknown_team_returns_default(self):
+        from lib.notify import resolve_route
+        routes = {"eng": "https://hook.slack.com/eng"}
+        self.assertEqual(resolve_route("unknown", routes, "https://default"), "https://default")
+
+    def test_none_team_returns_default(self):
+        from lib.notify import resolve_route
+        self.assertEqual(resolve_route(None, {}, "https://default"), "https://default")
+
+    def test_empty_routes_returns_default(self):
+        from lib.notify import resolve_route
+        self.assertEqual(resolve_route("eng", {}, "https://default"), "https://default")
+
+
+class TestSendRoutedAlert(unittest.TestCase):
+    def test_no_url_returns_none(self):
+        from lib.notify import send_routed_alert
+        result = send_routed_alert("msg", alert_type="test", default_url="")
+        self.assertIsNone(result)
+
+    def test_sends_and_returns_url(self):
+        from lib.notify import send_routed_alert
+        # send_routed_alert does a local import of log_alert from lib.alert_log
+        with patch("lib.notify.send_slack") as mock_slack, \
+             patch("lib.alert_log.log_alert"):
+            result = send_routed_alert(
+                "test alert", alert_type="budget_warn",
+                default_url="https://hooks.slack.com/test",
+            )
+        self.assertEqual(result, "https://hooks.slack.com/test")
+        mock_slack.assert_called_once()
+
+    def test_dedup_suppresses_repeat(self):
+        import lib.alert_log as al
+        import tempfile, json
+        from pathlib import Path
+        from datetime import datetime, timezone
+        from lib.notify import send_routed_alert
+        orig = al._LOG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                al._LOG_PATH = Path(td) / "ah.jsonl"
+                ts = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                al._LOG_PATH.write_text(
+                    json.dumps({"ts": ts, "type": "budget_warn", "dedupe_key": "k1", "details": {}}) + "\n"
+                )
+                result = send_routed_alert(
+                    "msg", alert_type="budget_warn", dedupe_key="k1",
+                    dedupe_hours=24, default_url="https://hooks.slack.com/test",
+                )
+            self.assertIsNone(result)
+        finally:
+            al._LOG_PATH = orig
+
+
 # ── run ────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":

@@ -23,12 +23,13 @@ def check_key_budgets(
     by_key_df: pd.DataFrame,
     budgets: dict[str, float],
     warn_pct: float = 70.0,
+    critical_pct: float = 90.0,
 ) -> list[dict[str, Any]]:
     """Compare per-key spend against monthly limits.
 
-    Returns alert dicts for keys that have crossed warn_pct% or 100%.
+    Returns alert dicts for keys that have crossed warn_pct%.
     Each dict: {key_id, limit_usd, spent_usd, pct, level}
-    level is 'warn' (>=warn_pct, <100) or 'over' (>=100).
+    level is 'warn' (>=warn_pct, <critical_pct), 'critical' (>=critical_pct, <100), or 'over' (>=100).
     """
     if by_key_df.empty or not budgets:
         return []
@@ -54,6 +55,8 @@ def check_key_budgets(
         pct = (spent / limit) * 100.0
         if pct >= 100.0:
             level = "over"
+        elif pct >= critical_pct:
+            level = "critical"
         elif pct >= warn_pct:
             level = "warn"
         else:
@@ -75,7 +78,12 @@ def format_quota_alerts(alerts: list[dict]) -> str:
         return ""
     lines = ["Budget quota alerts:"]
     for a in alerts:
-        icon = "🔴" if a["level"] == "over" else "🟡"
+        if a["level"] == "over":
+            icon = "🔴"
+        elif a["level"] == "critical":
+            icon = "🟠"
+        else:
+            icon = "🟡"
         lines.append(
             f"  {icon} {a['key_id']}: ${a['spent_usd']:,.2f} / ${a['limit_usd']:,.2f}"
             f" ({a['pct']:.0f}%)"

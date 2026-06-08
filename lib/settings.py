@@ -24,6 +24,11 @@ DEFAULTS: dict = {
     "allowed_models": [],
     "key_annotations": {},
     "orgs": [],               # list of {"name": str, "admin_key": str}
+    "org_budgets": {},        # {"Workspace Name": monthly_limit_usd}
+    # Alert routing & noise reduction
+    "alert_routes": {},       # {"Team Name": "https://hooks.slack.com/..."} per-team webhook
+    "alert_quiet_hours": {"start": 22, "end": 7},  # suppress alerts outside UTC working hours
+    "alert_dedupe_hours": 4,  # suppress duplicate alert (same type+key) within this window
     "auto_refresh_secs": 0,   # 0 = disabled; e.g. 300 for 5-min auto-refresh
     "alert_retention_days": 90,
     "webhook_url": "",         # generic outbound webhook URL
@@ -38,6 +43,9 @@ DEFAULTS: dict = {
     # Per-key budget quotas
     "key_budgets": {},            # {api_key_id_prefix: monthly_limit_usd}
     "quota_warn_pct": 70.0,       # alert when key hits this % of its budget
+    "quota_critical_pct": 90.0,   # escalate to critical level at this %
+    # Custom alert rules (S21)
+    "custom_alert_rules": [],  # list of {metric, op, threshold, description}
     # BigQuery export
     "bq_project_id": "",
     "bq_dataset_id": "claude_usage",

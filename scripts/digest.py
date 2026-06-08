@@ -33,6 +33,7 @@ from lib.data import fetch_usage, fetch_cost, build_daily_trend, build_by_model,
 from lib.anomaly import detect_anomalies, anomalies_to_df
 from lib.notify import (
     send_slack, send_slack_blocks, send_email,
+    send_routed_alert,
     format_summary_digest, format_slack_blocks, format_html_digest,
 )
 
@@ -115,16 +116,90 @@ def main() -> None:
     _settings = load_settings()
     _budgets = load_key_budgets(_settings)
     _warn_pct = float(_settings.get("quota_warn_pct", 70.0))
+    _critical_pct = float(_settings.get("quota_critical_pct", 90.0))
+    _alert_routes = _settings.get("alert_routes", {})
+    _quiet = _settings.get("alert_quiet_hours", {"start": 22, "end": 7})
+    _dedupe_h = float(_settings.get("alert_dedupe_hours", 4))
     if _budgets and not by_key.empty:
-        _quota_alerts = check_key_budgets(by_key, _budgets, warn_pct=_warn_pct)
+        _quota_alerts = check_key_budgets(by_key, _budgets, warn_pct=_warn_pct, critical_pct=_critical_pct)
         if _quota_alerts:
             _quota_text = format_quota_alerts(_quota_alerts)
             print(_quota_text)
             if slack_url:
                 try:
-                    send_slack(slack_url, _quota_text)
+                    send_routed_alert(
+                        _quota_text,
+                        alert_type="quota_alert",
+                        dedupe_key=f"quota-{end.date()}",
+                        default_url=slack_url,
+                        routes=_alert_routes,
+                        quiet_start=_quiet.get("start", 22),
+                        quiet_end=_quiet.get("end", 7),
+                        dedupe_hours=_dedupe_h,
+                    )
                 except Exception as exc:
                     print(f"Quota Slack alert: FAILED — {exc}", file=sys.stderr)
+
+    # Custom alert rules (S21)
+    _custom_rules = _settings.get("custom_alert_rules", [])
+    if _custom_rules:
+        try:
+            from lib.alert_rules import evaluate_rules, format_rule_alerts
+            _rule_alerts = evaluate_rules(daily, by_key, _custom_rules)
+            if _rule_alerts:
+                _rule_text = format_rule_alerts(_rule_alerts)
+                print(_rule_text)
+                if slack_url:
+                    try:
+                        send_routed_alert(
+                            _rule_text,
+                            alert_type="custom_rule",
+                            dedupe_key=f"custom-rules-{end.date()}",
+                            default_url=slack_url,
+                            routes=_alert_routes,
+                            quiet_start=_quiet.get("start", 22),
+                            quiet_end=_quiet.get("end", 7),
+                            dedupe_hours=_dedupe_h,
+                        )
+                    except Exception as exc:
+                        print(f"Custom rule Slack alert: FAILED — {exc}", file=sys.stderr)
+        except Exception as exc:
+            print(f"Custom rules skipped: {exc}", file=sys.stderr)
+
+    # Per-team cost summary (requires identity_map.yaml with team fields)
+    try:
+        from lib.identity import load_identity_map, build_unified_view
+        import pandas as _pd
+        _idmap = load_identity_map()
+        if _idmap:
+            _unified = build_unified_view(by_key, _pd.DataFrame(), _pd.DataFrame(), _idmap)
+            if "team" in _unified.columns and "api_cost_usd_est" in _unified.columns:
+                _team_costs = (
+                    _unified.groupby("team")["api_cost_usd_est"]
+                    .sum()
+                    .sort_values(ascending=False)
+                )
+                if not _team_costs.empty:
+                    for _team_name, _team_spend in _team_costs.items():
+                        _team_msg = f"Team cost summary ({_team_name}): ${_team_spend:,.2f}"
+                        print(_team_msg)
+                        if slack_url or _alert_routes.get(_team_name):
+                            try:
+                                send_routed_alert(
+                                    _team_msg,
+                                    alert_type="team_cost_summary",
+                                    dedupe_key=f"team-summary-{_team_name}-{end.date()}",
+                                    team=_team_name,
+                                    routes=_alert_routes,
+                                    default_url=slack_url,
+                                    quiet_start=_quiet.get("start", 22),
+                                    quiet_end=_quiet.get("end", 7),
+                                    dedupe_hours=_dedupe_h,
+                                )
+                            except Exception:
+                                pass
+    except Exception as _exc:
+        print(f"Team summary skipped: {_exc}", file=sys.stderr)
 
     # BigQuery push
     bq_project = os.environ.get("BQ_PROJECT_ID") or _settings.get("bq_project_id", "")
